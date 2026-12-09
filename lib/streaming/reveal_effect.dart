@@ -12,6 +12,48 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+/// Metadata describing the currently animating reveal window of a single
+/// Markdown segment, handed to [GptMarkdown.revealSegmentBuilder].
+class GptMarkdownSegmentReveal {
+  /// Creates reveal metadata for an actively animating segment.
+  const GptMarkdownSegmentReveal({
+    required this.settledOffset,
+    required this.revealedOffset,
+    required this.segmentLength,
+    required this.startProgress,
+    required this.endProgress,
+  });
+
+  /// Segment-local character index where the still-animating tail begins.
+  final int settledOffset;
+
+  /// Segment-local character index of the reveal head (exclusive).
+  final int revealedOffset;
+
+  /// Total revealable characters in this segment.
+  final int segmentLength;
+
+  /// Entrance progress `[0, 1]` of the oldest character still animating.
+  final double startProgress;
+
+  /// Entrance progress `[0, 1]` of the newest revealed character.
+  final double endProgress;
+}
+
+/// Wraps a rendered Markdown segment with optional per-segment reveal post-
+/// processing (e.g. a single-pass GPU blur-focus shader).
+///
+/// [reveal] is non-null only while characters inside this segment are actively
+/// playing their entrance, and `null` once the segment has settled (or for
+/// atomic blocks such as tables and fenced code). Returning the same wrapper
+/// widget type for both states avoids remounting the segment on completion.
+typedef GptMarkdownRevealSegmentBuilder =
+    Widget Function(
+      BuildContext context,
+      Widget child,
+      GptMarkdownSegmentReveal? reveal,
+    );
+
 /// How newly arrived text appears.
 ///
 /// Every effect here is expressible as a [TextStyle], which is what keeps the
@@ -139,24 +181,22 @@ TextStyle? revealStyleFor(
       return null;
 
     case GptMarkdownAnimation.fade:
-      return TextStyle(color: color.withValues(alpha: color.a * t));
+      final alpha = Curves.easeOutCubic.transform(t);
+      return _cachedFadeStyle(color, alpha);
 
     case GptMarkdownAnimation.blurIn:
-      // Opacity runs ahead of the blur. The other way round — blur strongest
-      // while the character is still nearly transparent — the blur was over
-      // before anyone could see it, and the effect read as a plain fade: by
-      // half opacity it was under a pixel. Here a word is two-thirds opaque
-      // while still clearly soft, then sharpens through the rest of its
-      // entrance, finishing as its opacity long since has.
-      final opacity = Curves.easeOut.transform((t * 1.6).clamp(0.0, 1.0));
+      // Opacity melts in smoothly ahead of the focus resolve using a cubic
+      // ease-out curve, while Gaussian blur decays smoothly to razor sharpness
+      // so glyphs glide into view without popping or harsh step transitions.
+      final opacity = Curves.easeOutCubic.transform((t * 1.45).clamp(0.0, 1.0));
       final soft = 1 - t;
       final peak = fontSize == null
           ? _blurSigma
           : (fontSize * _blurPerEm).clamp(_minPeakSigma, _maxPeakSigma);
       final sigma = peak * soft * soft;
       final paint = Paint()..color = color.withValues(alpha: color.a * opacity);
-      if (sigma > _minSigma) {
-        paint.maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, sigma);
+      if (sigma >= _minSigma) {
+        paint.maskFilter = _cachedBlurFilter(sigma);
       }
       // `foreground` and `color` are mutually exclusive in a TextStyle, and
       // the base may carry a colour, so it is cleared here.
@@ -191,8 +231,40 @@ const double _blurPerEm = 0.2;
 const double _minPeakSigma = 1.5;
 const double _maxPeakSigma = 8;
 
-/// Below this the blur costs a mask filter and shows nothing.
-const double _minSigma = 0.05;
+/// Below this radius (< 0.2 logical px) Gaussian blur is visually
+/// indistinguishable from sharp alpha while still incurring a full blur pass.
+const double _minSigma = 0.2;
+
+/// Reuses [TextStyle] instances for quantized fade opacities so 120Hz reveal
+/// frames avoid allocating dozens of short-lived styles per frame.
+final Map<int, TextStyle> _fadeStyleCache = <int, TextStyle>{};
+const int _maxFadeStyleCacheEntries = 512;
+
+TextStyle _cachedFadeStyle(Color color, double alpha) {
+  final byteAlpha = (alpha * 255.0).round().clamp(0, 255);
+  final key = (color.toARGB32() << 8) ^ byteAlpha;
+  final cached = _fadeStyleCache[key];
+  if (cached != null) return cached;
+  if (_fadeStyleCache.length >= _maxFadeStyleCacheEntries) {
+    _fadeStyleCache.clear();
+  }
+  final style = TextStyle(color: color.withValues(alpha: color.a * alpha));
+  _fadeStyleCache[key] = style;
+  return style;
+}
+
+/// Quantizes blur radii into 0.1px steps and reuses [ui.MaskFilter] objects so
+/// Skia/Impeller hit cached blur filters instead of allocating dozens of
+/// unique radii per frame during streaming reveals.
+final Map<int, ui.MaskFilter> _blurFilterCache = <int, ui.MaskFilter>{};
+
+ui.MaskFilter _cachedBlurFilter(double sigma) {
+  final bucket = (sigma * 10.0).round();
+  return _blurFilterCache[bucket] ??= ui.MaskFilter.blur(
+    ui.BlurStyle.normal,
+    bucket / 10.0,
+  );
+}
 
 /// The colour a character lands in before settling into the text colour, when
 /// no accent is given.

@@ -73,6 +73,7 @@ class RevealEngine {
   final double fadeSeconds;
 
   double _revealed = 0;
+  double _smoothedSpeed = 0;
   bool _fastForwarding = false;
 
   /// Monotonic seconds, accumulated across ticker runs.
@@ -156,6 +157,7 @@ class RevealEngine {
   /// Restarts from nothing — the text was replaced, not extended.
   void reset() {
     _revealed = 0;
+    _smoothedSpeed = 0;
     _settledBelow = 0;
     _lastTarget = 0;
     _fastForwarding = false;
@@ -164,6 +166,7 @@ class RevealEngine {
   /// Marks [length] characters revealed with no animation.
   void snapToEnd(int length) {
     _revealed = length.toDouble();
+    _smoothedSpeed = 0;
     _settledBelow = length;
     _lastTarget = length;
     _fastForwarding = false;
@@ -216,11 +219,20 @@ class RevealEngine {
       _settledBelow = math.max(_settledBelow, target);
     }
 
-    var speed = charactersPerSecond;
+    var desiredSpeed = charactersPerSecond;
     final backlog = target - _revealed;
     if (backlog > 0) {
       final window = _fastForwarding ? fastForwardSeconds : maxLagSeconds;
-      speed = math.max(speed, backlog / window);
+      desiredSpeed = math.max(desiredSpeed, backlog / window);
+    }
+    final double speed;
+    if (_fastForwarding || _smoothedSpeed <= 0) {
+      speed = desiredSpeed;
+      _smoothedSpeed = desiredSpeed;
+    } else {
+      final alpha = 1.0 - math.exp(-dt * 10.0);
+      _smoothedSpeed += (desiredSpeed - _smoothedSpeed) * alpha;
+      speed = _smoothedSpeed;
     }
 
     // Not while fast-forwarding: that lands the remainder at once, and

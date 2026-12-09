@@ -62,6 +62,7 @@ class _IncrementalMdView extends StatefulWidget {
     this.revealing = false,
     this.charactersPerSecond = 300,
     this.revealFadeSeconds = 0.25,
+    this.revealSegmentBuilder,
     this.blockAnimationDuration = const Duration(milliseconds: 200),
     this.blockAnimationCurve = Curves.easeOut,
     this.holdMathDollars = false,
@@ -86,6 +87,7 @@ class _IncrementalMdView extends StatefulWidget {
 
   final double charactersPerSecond;
   final double revealFadeSeconds;
+  final GptMarkdownRevealSegmentBuilder? revealSegmentBuilder;
   final Duration blockAnimationDuration;
   final Curve blockAnimationCurve;
 
@@ -382,9 +384,10 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
     final visibleAfter = _visibleCount(after);
     if (!keepGoing) _stopTicking();
     if (!_motionEnabled) return;
-    // Only crossing a segment boundary changes the document's child list.
+    // Only crossing a segment boundary (or finishing the entire reveal so
+    // streaming ExcludeSemantics can lift) changes the document's root tree.
     // Inside a segment, notify just the active reveal/fade window.
-    if (visibleBefore != visibleAfter) setState(() {});
+    if (visibleBefore != visibleAfter || !keepGoing) setState(() {});
     final from = max(0, _visibleCount(fadingBefore) - 1);
     for (var i = from; i < visibleAfter && i < _segmentFrames.length; i++) {
       _segmentFrames[i].value++;
@@ -903,11 +906,13 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
         : <String>[source];
     _updateDefinitions(
       widget.definitions ??
-          MarkdownDefinitions.collect(
-            source,
-            blockRegistry: widget.config.blockRegistry,
-            html: widget.config.markdownHtml,
-          ),
+          (source.contains(']:')
+              ? MarkdownDefinitions.collect(
+                  source,
+                  blockRegistry: widget.config.blockRegistry,
+                  html: widget.config.markdownHtml,
+                )
+              : MarkdownDefinitions.empty),
     );
     final live = _segments.toSet();
     _documents.removeWhere((key, _) => !live.contains(key));
@@ -976,6 +981,7 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
     // finished and its segment can hand back its cached settled widget.
     final settledBelow = fading ? _engine.fadingFrom : revealed;
     final Widget paragraph;
+    GptMarkdownSegmentReveal? revealInfo;
     if (end <= settledBelow) {
       paragraph = _settled[(index, segment)] ??= _paragraph(spans);
     } else {
@@ -983,6 +989,17 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
           widget.config.style?.color ??
           DefaultTextStyle.of(context).style.color ??
           Theme.of(context).colorScheme.onSurface;
+      final localRevealed = min(_counts[index], revealed - start);
+      final localSettled = max(0, settledBelow - start);
+      if (fading && localRevealed > localSettled && !_isAtomic(spans)) {
+        revealInfo = GptMarkdownSegmentReveal(
+          settledOffset: localSettled,
+          revealedOffset: localRevealed,
+          segmentLength: _counts[index],
+          startProgress: _engine.progressFor(start + localSettled),
+          endProgress: _engine.progressFor(start + localRevealed - 1),
+        );
+      }
       paragraph = _paragraph(
         applyReveal(
           spans: spans,
@@ -1007,7 +1024,10 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
         ),
       );
     }
-    return _entrance(index, start, spans, paragraph);
+    final filtered =
+        widget.revealSegmentBuilder?.call(context, paragraph, revealInfo) ??
+        paragraph;
+    return _entrance(index, start, spans, filtered);
   }
 
   @override
@@ -1047,9 +1067,11 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
       }
       children.add(
         revealing
-            ? ValueListenableBuilder<int>(
-                valueListenable: _segmentFrames[i],
-                builder: (context, _, _) => _buildSegment(context, i),
+            ? RepaintBoundary(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _segmentFrames[i],
+                  builder: (context, _, _) => _buildSegment(context, i),
+                ),
               )
             : _buildSegment(context, i),
       );

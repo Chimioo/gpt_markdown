@@ -470,10 +470,7 @@ class PlusparseRenderer {
         (resolvedStyleSheet(context, config).table ?? const TableStyle())
             .resolve(Theme.of(context).colorScheme);
     final tableRadius = tableStyle.borderRadius;
-    return _blockSpan(
-      _TableViewport(
-        overflow: tableStyle.overflow ?? TableOverflow.scroll,
-        child: Table(
+    final tableWidget = Table(
           textDirection: config.textDirection,
           defaultColumnWidth:
               tableStyle.columnWidth ??
@@ -558,7 +555,16 @@ class PlusparseRenderer {
               }),
             );
           }),
-        ),
+    );
+    return _blockSpan(
+      _TableViewport(
+        overflow: tableStyle.overflow ?? TableOverflow.scroll,
+        child: tableRadius == null
+            ? tableWidget
+            : ClipRRect(
+                borderRadius: BorderRadius.all(tableRadius),
+                child: tableWidget,
+              ),
       ),
     );
   }

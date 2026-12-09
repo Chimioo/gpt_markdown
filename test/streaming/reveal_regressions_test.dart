@@ -468,5 +468,82 @@ void main() {
       expect(runs.single.start, 4);
       expect(runs.single.end, 15);
     });
+
+    test('CJK and mixed Latin boundaries preserve all characters and fade smoothly', () {
+      const sample = '你好hello世界';
+      final out = applyReveal(
+        spans: const [TextSpan(text: sample)],
+        revealed: sample.length,
+        effect: GptMarkdownAnimation.fade,
+        // Indices 0..1 settled ('你好'), index 2 ('hello') at 0.5, index 7 ('世') at 0.5, index 8 ('界') at 0.2.
+        progressFor: (i) {
+          if (i < 2) return 1.0;
+          if (i < 8) return 0.5;
+          return 0.2;
+        },
+        defaultColor: const Color(0xFF000000),
+        window: sample.length - 2,
+      );
+      final plain = TextSpan(children: out).toPlainText();
+      expect(plain, sample);
+      // Verify the Latin word right after CJK ('hello') stayed mid-fade instead
+      // of snapping early to settled from the preceding CJK glyph.
+      final styled = <(String, double?)>[];
+      void collect(InlineSpan span) {
+        if (span is TextSpan) {
+          if (span.text != null && span.text!.isNotEmpty) {
+            styled.add((span.text!, span.style?.color?.a));
+          }
+          span.children?.forEach(collect);
+        }
+      }
+      for (final s in out) {
+        collect(s);
+      }
+      final helloEntry = styled.firstWhere((e) => e.$1.contains('hello'));
+      expect(helloEntry.$2, isNotNull);
+      expect(helloEntry.$2!, lessThan(0.99));
+      expect(helloEntry.$2!, greaterThan(0.0));
+    });
+
+    testWidgets(
+      'revealSegmentBuilder receives active reveal metadata then null once settled',
+      (tester) async {
+        final seen = <GptMarkdownSegmentReveal?>[];
+        Widget app(String text, {bool isStreaming = true}) => MaterialApp(
+          home: Scaffold(
+            body: GptMarkdown(
+              text,
+              animation: GptMarkdownAnimation.fade,
+              isStreaming: isStreaming,
+              charactersPerSecond: 60,
+              revealFadeSeconds: 0.3,
+              revealSegmentBuilder: (ctx, child, reveal) {
+                seen.add(reveal);
+                return child;
+              },
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(app(''));
+        await tester.pumpWidget(app('你好世界，单次着色器模糊测试。'));
+        await tester.pump(const Duration(milliseconds: 80));
+
+        expect(
+          seen.any(
+            (r) =>
+                r != null &&
+                r.revealedOffset > r.settledOffset &&
+                r.endProgress < 1.0,
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(app('你好世界，单次着色器模糊测试。', isStreaming: false));
+        await tester.pumpAndSettle();
+        expect(seen.last, isNull);
+      },
+    );
   });
 }

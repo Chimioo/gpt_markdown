@@ -181,6 +181,7 @@ class GptMarkdown extends StatelessWidget {
     this.isStreaming = true,
     this.charactersPerSecond = 300,
     this.revealFadeSeconds = 0.25,
+    this.revealSegmentBuilder,
     this.blockAnimationDuration = const Duration(milliseconds: 200),
     this.blockAnimationCurve = Curves.easeOut,
     this.useDollarSignsForLatex = false,
@@ -663,6 +664,11 @@ class GptMarkdown extends StatelessWidget {
   /// [GptMarkdownAnimation.typewriter], whose characters are final on arrival.
   final double revealFadeSeconds;
 
+  /// Optional wrapper around each rendered segment that receives live reveal
+  /// metadata while characters inside that segment are animating (and `null`
+  /// once settled). Useful for applying a single-pass GPU shader filter.
+  final GptMarkdownRevealSegmentBuilder? revealSegmentBuilder;
+
   /// How long [blockAnimation] takes.
   final Duration blockAnimationDuration;
 
@@ -813,7 +819,8 @@ class GptMarkdown extends StatelessWidget {
         components == null &&
         inlineComponents == null) {
       return wrap(
-        ClipRRect(
+        ClipRect(
+          clipBehavior: Clip.hardEdge,
           child: _IncrementalMdView(
             text: tex,
             config: config,
@@ -823,6 +830,7 @@ class GptMarkdown extends StatelessWidget {
             revealing: _usesSpanReveal,
             charactersPerSecond: charactersPerSecond,
             revealFadeSeconds: revealFadeSeconds,
+            revealSegmentBuilder: revealSegmentBuilder,
             blockAnimationDuration: blockAnimationDuration,
             blockAnimationCurve: blockAnimationCurve,
             holdMathDollars: dollarsAreMath,
