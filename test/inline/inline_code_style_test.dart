@@ -1,7 +1,49 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/custom_widgets/bidi_rich_text.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
+
+/// Captures every [RRect] drawn when painting [renderObject] at [Offset.zero].
+List<RRect> recordedRRects(RenderObject renderObject) {
+  final recorder = ui.PictureRecorder();
+  final rrects = <RRect>[];
+  final canvas = _RRectRecordingCanvas(Canvas(recorder), rrects);
+  final context = _RecordingPaintingContext(
+    ContainerLayer(),
+    renderObject.paintBounds,
+    canvas,
+  );
+  renderObject.paint(context, Offset.zero);
+  recorder.endRecording();
+  return rrects;
+}
+
+class _RecordingPaintingContext extends PaintingContext {
+  _RecordingPaintingContext(super.containerLayer, super.estimatedBounds, this._canvas);
+  final Canvas _canvas;
+
+  @override
+  Canvas get canvas => _canvas;
+}
+
+class _RRectRecordingCanvas implements Canvas {
+  _RRectRecordingCanvas(this._inner, this.rrects);
+
+  final Canvas _inner;
+  final List<RRect> rrects;
+
+  @override
+  void drawRRect(RRect rrect, Paint paint) {
+    rrects.add(rrect);
+    _inner.drawRRect(rrect, paint);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
 
 Future<void> pump(
   WidgetTester tester,
@@ -261,6 +303,430 @@ void main() {
         brightness: Brightness.light,
       ).h1?.fontSize;
       expect(code.style?.fontSize, closeTo(headingSize! * 0.5, 0.01));
+    });
+
+    test('InlineCodeStyle.margin supports merge, copyWith, lerp, resolve, and equality', () {
+      const a = InlineCodeStyle(margin: EdgeInsets.symmetric(horizontal: 2));
+      const b = InlineCodeStyle(margin: EdgeInsets.symmetric(horizontal: 6));
+      const other = InlineCodeStyle(borderWidth: 2);
+
+      expect(a.merge(other).margin, const EdgeInsets.symmetric(horizontal: 2));
+      expect(other.merge(a).margin, const EdgeInsets.symmetric(horizontal: 2));
+      expect(a.copyWith(margin: b.margin), b);
+      expect(
+        InlineCodeStyle.lerp(a, b, 0.5)?.margin,
+        const EdgeInsets.symmetric(horizontal: 4),
+      );
+      expect(
+        const InlineCodeStyle().resolve(const ColorScheme.light()).margin,
+        EdgeInsets.zero,
+      );
+      expect(a == b, isFalse);
+      expect(a == const InlineCodeStyle(margin: EdgeInsets.symmetric(horizontal: 2)), isTrue);
+      expect(
+        a.hashCode,
+        const InlineCodeStyle(margin: EdgeInsets.symmetric(horizontal: 2)).hashCode,
+      );
+    });
+  });
+
+  group('horizontal spacing', () {
+    testWidgets('horizontal padding pushes adjacent glyphs apart without overlap', (
+      tester,
+    ) async {
+      await pump(
+        tester,
+        'A`code`B',
+        inlineCodeStyle: const InlineCodeStyle(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          borderWidth: 0,
+        ),
+      );
+
+      final paragraph = paragraphOf(tester);
+      final run = paragraph.inlineCodeRuns.single;
+      final plainLength = paragraph.text.toPlainText().length;
+
+      final leftChar = paragraph
+          .getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1))
+          .single;
+      final codeBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.start, extentOffset: run.end),
+          )
+          .single;
+      final rightChar = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: plainLength - 1, extentOffset: plainLength),
+          )
+          .single;
+
+      expect(codeBox.left - leftChar.right, closeTo(6.0, 0.5));
+      expect(rightChar.left - codeBox.right, closeTo(6.0, 0.5));
+
+      // Painted chip edge sits flush with the neighbor glyph boxes, never overlapping.
+      expect(codeBox.left - 6.0, greaterThanOrEqualTo(leftChar.right - 0.5));
+      expect(codeBox.right + 6.0, lessThanOrEqualTo(rightChar.left + 0.5));
+    });
+
+    testWidgets('horizontal margin adds outer breathing room beyond padding', (
+      tester,
+    ) async {
+      await pump(
+        tester,
+        'A`code`B',
+        inlineCodeStyle: const InlineCodeStyle(
+          padding: EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          margin: EdgeInsets.symmetric(horizontal: 3),
+          borderWidth: 0,
+        ),
+      );
+
+      final paragraph = paragraphOf(tester);
+      final run = paragraph.inlineCodeRuns.single;
+      final plainLength = paragraph.text.toPlainText().length;
+
+      final leftChar = paragraph
+          .getBoxesForSelection(const TextSelection(baseOffset: 0, extentOffset: 1))
+          .single;
+      final codeBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.start, extentOffset: run.end),
+          )
+          .single;
+      final rightChar = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: plainLength - 1, extentOffset: plainLength),
+          )
+          .single;
+
+      expect(codeBox.left - leftChar.right, closeTo(8.0, 0.5));
+      expect(rightChar.left - codeBox.right, closeTo(8.0, 0.5));
+
+      // Painted chip extends by padding (5), leaving 3px margin to neighbors.
+      expect(codeBox.left - 5.0 - leftChar.right, closeTo(3.0, 0.5));
+      expect(rightChar.left - (codeBox.right + 5.0), closeTo(3.0, 0.5));
+    });
+
+    testWidgets('horizontal spacers do not alter single-line paragraph height', (
+      tester,
+    ) async {
+      await pump(tester, 'before `code` after');
+      final baseHeight = paragraphOf(tester).size.height;
+
+      await pump(
+        tester,
+        'before `code` after',
+        inlineCodeStyle: const InlineCodeStyle(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          margin: EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+        ),
+      );
+      expect(paragraphOf(tester).size.height, closeTo(baseHeight, 0.01));
+    });
+
+    testWidgets('wrapped inline code with horizontal spacing wraps cleanly inside bounds', (
+      tester,
+    ) async {
+      await pump(
+        tester,
+        'x `aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee` y',
+        width: 180,
+        inlineCodeStyle: const InlineCodeStyle(
+          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          margin: EdgeInsets.symmetric(horizontal: 2),
+          borderWidth: 0,
+        ),
+      );
+
+      final paragraph = paragraphOf(tester);
+      expect(paragraph.size.height, greaterThan(80));
+      final run = paragraph.inlineCodeRuns.single;
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: run.start, extentOffset: run.end),
+      );
+      expect(boxes.length, greaterThanOrEqualTo(3));
+
+      final rrects = recordedRRects(paragraph);
+      expect(rrects, hasLength(boxes.length));
+      for (var i = 0; i < rrects.length; i++) {
+        expect(rrects[i].left, greaterThanOrEqualTo(0.0));
+        expect(
+          rrects[i].right,
+          lessThanOrEqualTo(
+            (boxes[i].right > paragraph.size.width
+                    ? boxes[i].right
+                    : paragraph.size.width) +
+                0.01,
+          ),
+        );
+      }
+    });
+
+    testWidgets('chip horizontal padding never bleeds into negative x at paragraph edge', (
+      tester,
+    ) async {
+      await pump(
+        tester,
+        '`code`',
+        inlineCodeBuilder: (context, code, style, codeStyle) => CodeTextSpan(
+          text: code,
+          codeStyle: codeStyle.copyWith(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+            borderWidth: 0,
+          ),
+          style: style,
+        ),
+      );
+
+      final paragraph = paragraphOf(tester);
+      final run = paragraph.inlineCodeRuns.single;
+      final codeBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.start, extentOffset: run.end),
+          )
+          .single;
+      final rrects = recordedRRects(paragraph);
+      expect(rrects, hasLength(1));
+      expect(rrects.single.left, greaterThanOrEqualTo(0.0));
+      // The +8px right padding is clamped back to the paragraph/glyph edge.
+      expect(rrects.single.right, lessThan(codeBox.right + 1.0));
+    });
+
+    testWidgets('horizontal spacing remains non-overlapping under text scaling', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            useMaterial3: true,
+            extensions: [GptMarkdownThemeData(brightness: Brightness.light)],
+          ),
+          home: Scaffold(
+            body: Center(
+              child: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(1.8)),
+                child: const SizedBox(
+                  width: 600,
+                  child: GptMarkdown(
+                    'A`code`B',
+                    inlineCodeStyle: InlineCodeStyle(
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      margin: EdgeInsets.symmetric(horizontal: 3),
+                      borderWidth: 0,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final paragraph = paragraphOf(tester);
+      final plainLength = paragraph.text.toPlainText().length;
+      final leftChar = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 1),
+          )
+          .single;
+      final rightChar = paragraph
+          .getBoxesForSelection(
+            TextSelection(
+              baseOffset: plainLength - 1,
+              extentOffset: plainLength,
+            ),
+          )
+          .single;
+      final chip = recordedRRects(paragraph).single;
+
+      expect(chip.left, greaterThanOrEqualTo(leftChar.right + 2.5));
+      expect(chip.right, lessThanOrEqualTo(rightChar.left - 2.5));
+    });
+
+    testWidgets('asymmetric spacing respects RTL text direction', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            useMaterial3: true,
+            extensions: [GptMarkdownThemeData(brightness: Brightness.light)],
+          ),
+          home: const Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                child: GptMarkdown(
+                  'مرحبا`code`عالم',
+                  textDirection: TextDirection.rtl,
+                  inlineCodeStyle: InlineCodeStyle(
+                    padding: EdgeInsets.only(left: 10, right: 2, top: 1, bottom: 1),
+                    margin: EdgeInsets.only(left: 4, right: 1),
+                    borderWidth: 0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final paragraph = paragraphOf(tester);
+      final run = paragraph.inlineCodeRuns.single;
+      final plainLength = paragraph.text.toPlainText().length;
+      // In RTL, logical prefix 'مرحبا' sits visually to the RIGHT of `code`,
+      // and logical suffix 'عالم' sits visually to the LEFT of `code`.
+      final prefixBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: run.start - 1),
+          )
+          .first;
+      final codeBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.start, extentOffset: run.end),
+          )
+          .single;
+      final suffixBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.end + 1, extentOffset: plainLength),
+          )
+          .first;
+
+      // Visual left gap (between suffix on left and code): left padding (10) + left margin (4) = 14.
+      expect(codeBox.left - suffixBox.right, closeTo(14.0, 1.0));
+      // Visual right gap (between code and prefix on right): right padding (2) + right margin (1) = 3.
+      expect(prefixBox.left - codeBox.right, closeTo(3.0, 1.0));
+    });
+
+    testWidgets('link containing spaced inline code remains tappable', (
+      tester,
+    ) async {
+      String? tappedUrl;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            useMaterial3: true,
+            extensions: [GptMarkdownThemeData(brightness: Brightness.light)],
+          ),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                child: GptMarkdown(
+                  'see [`code`](https://example.com) here',
+                  inlineCodeStyle: const InlineCodeStyle(
+                    padding: EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    margin: EdgeInsets.symmetric(horizontal: 2),
+                  ),
+                  onLinkTap: (url, _) => tappedUrl = url,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final paragraph = paragraphOf(tester);
+      final run = paragraph.inlineCodeRuns.single;
+      final codeBox = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: run.start, extentOffset: run.end),
+          )
+          .single;
+      final globalCenter = paragraph.localToGlobal(codeBox.toRect().center);
+      await tester.tapAt(globalCenter);
+      await tester.pumpAndSettle();
+
+      expect(tappedUrl, 'https://example.com');
+    });
+
+    testWidgets('SelectionArea copies text cleanly without placeholder characters', (
+      tester,
+    ) async {
+      String? selectedText;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            useMaterial3: true,
+            extensions: [GptMarkdownThemeData(brightness: Brightness.light)],
+          ),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                child: SelectionArea(
+                  onSelectionChanged: (content) =>
+                      selectedText = content?.plainText,
+                  child: const GptMarkdown(
+                    'before`code`after',
+                    inlineCodeStyle: InlineCodeStyle(
+                      padding: EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      margin: EdgeInsets.symmetric(horizontal: 2),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final region = tester.state<SelectableRegionState>(
+        find.byType(SelectableRegion),
+      );
+      region.selectAll();
+      await tester.pumpAndSettle();
+
+      expect(selectedText, 'beforecodeafter');
+    });
+
+    testWidgets('streaming reveal keeps inline code chip with horizontal spacing', (
+      tester,
+    ) async {
+      final spans = <InlineSpan>[
+        const TextSpan(text: 'run '),
+        TextSpan(
+          children: <InlineSpan>[
+            const WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: SizedBox(width: 7, height: 0),
+            ),
+            CodeTextSpan(
+              text: 'flutter test',
+              codeStyle: const InlineCodeStyle(
+                padding: EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                margin: EdgeInsets.symmetric(horizontal: 2),
+              ).resolve(const ColorScheme.light()),
+            ),
+            const WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: SizedBox(width: 7, height: 0),
+            ),
+          ],
+        ),
+        const TextSpan(text: ' now'),
+      ];
+
+      // Mid-reveal inside the code text: leading spacer + partial CodeTextSpan.
+      final mid = applyReveal(
+        spans: spans,
+        revealed: 10,
+        effect: GptMarkdownAnimation.fade,
+        progressFor: (_) => 0.5,
+        defaultColor: Colors.black,
+      );
+      final runs = collectInlineCodeRuns(TextSpan(children: mid));
+      expect(runs, hasLength(1));
+      expect(runs.single.start, 5); // 4 ('run ') + 1 (leading WidgetSpan)
+      expect(runs.single.end, 10);
     });
   });
 }

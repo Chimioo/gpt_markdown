@@ -930,7 +930,44 @@ InlineSpan inlineCodeSpan(
     );
   }
 
-  return CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle);
+  final codeSpan = CodeTextSpan(
+    text: code,
+    codeStyle: codeStyle,
+    style: textStyle,
+  );
+  if (code.isEmpty) {
+    return codeSpan;
+  }
+
+  final padding = codeStyle.padding ?? EdgeInsets.zero;
+  final margin = codeStyle.margin ?? EdgeInsets.zero;
+  final leftReserve = max(0.0, padding.left) + max(0.0, margin.left);
+  final rightReserve = max(0.0, padding.right) + max(0.0, margin.right);
+  if (leftReserve <= 0 && rightReserve <= 0) {
+    return codeSpan;
+  }
+
+  final isRtl = config.textDirection == TextDirection.rtl;
+  final leadingReserve = isRtl ? rightReserve : leftReserve;
+  final trailingReserve = isRtl ? leftReserve : rightReserve;
+
+  return TextSpan(
+    children: <InlineSpan>[
+      if (leadingReserve > 0) _inlineCodeSpacer(leadingReserve),
+      codeSpan,
+      if (trailingReserve > 0) _inlineCodeSpacer(trailingReserve),
+    ],
+  );
+}
+
+WidgetSpan _inlineCodeSpacer(double width) {
+  return WidgetSpan(
+    alignment: PlaceholderAlignment.baseline,
+    baseline: TextBaseline.alphabetic,
+    // Keep surrounding link underline or strikethrough off the empty gap.
+    style: const TextStyle(decoration: TextDecoration.none),
+    child: SizedBox(width: width, height: 0),
+  );
 }
 
 /// Inline code component of the legacy regex pipeline.

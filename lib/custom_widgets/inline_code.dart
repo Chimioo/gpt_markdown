@@ -15,6 +15,7 @@
 /// wrapping, baseline alignment — is preserved.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -61,6 +62,7 @@ class InlineCodeStyle {
     this.borderWidth,
     this.borderRadius,
     this.padding,
+    this.margin,
     this.boxHeightStyle,
   });
 
@@ -111,10 +113,19 @@ class InlineCodeStyle {
   /// `EdgeInsets.symmetric(vertical: 1)` — no horizontal padding, so the chip
   /// hugs the code and the surrounding words keep their normal spacing.
   ///
-  /// Horizontal padding, when set, is applied to the outer edges of a wrapped
-  /// run only — a chip continuing onto the next line is not padded at the
-  /// break, so the two halves read as one run.
+  /// Horizontal padding, when set, reserves inline layout space before and
+  /// after the code run so the chip does not overlap adjacent characters, and
+  /// is painted on the outer edges of a wrapped run only — a chip continuing
+  /// onto the next line is not padded at the break, so the two halves read as
+  /// one run.
   final EdgeInsets? padding;
+
+  /// Outer horizontal space separating the chip edge from adjacent text.
+  ///
+  /// Defaults to [EdgeInsets.zero]. Only [EdgeInsets.left] and
+  /// [EdgeInsets.right] take effect on inline runs; vertical components are
+  /// ignored so the surrounding line height is unaffected.
+  final EdgeInsets? margin;
 
   /// How the height of each line fragment is measured.
   ///
@@ -142,6 +153,7 @@ class InlineCodeStyle {
       borderWidth: borderWidth ?? other.borderWidth,
       borderRadius: borderRadius ?? other.borderRadius,
       padding: padding ?? other.padding,
+      margin: margin ?? other.margin,
       boxHeightStyle: boxHeightStyle ?? other.boxHeightStyle,
     );
   }
@@ -170,6 +182,7 @@ class InlineCodeStyle {
       borderWidth: borderWidth ?? 1.0,
       borderRadius: borderRadius ?? const Radius.circular(4),
       padding: padding ?? const EdgeInsets.symmetric(vertical: 1),
+      margin: margin ?? EdgeInsets.zero,
       boxHeightStyle: boxHeightStyle ?? ui.BoxHeightStyle.tight,
     );
   }
@@ -187,6 +200,7 @@ class InlineCodeStyle {
     double? borderWidth,
     Radius? borderRadius,
     EdgeInsets? padding,
+    EdgeInsets? margin,
     ui.BoxHeightStyle? boxHeightStyle,
   }) {
     return InlineCodeStyle(
@@ -201,6 +215,7 @@ class InlineCodeStyle {
       borderWidth: borderWidth ?? this.borderWidth,
       borderRadius: borderRadius ?? this.borderRadius,
       padding: padding ?? this.padding,
+      margin: margin ?? this.margin,
       boxHeightStyle: boxHeightStyle ?? this.boxHeightStyle,
     );
   }
@@ -232,6 +247,7 @@ class InlineCodeStyle {
       borderWidth: ui.lerpDouble(a.borderWidth, b.borderWidth, t),
       borderRadius: Radius.lerp(a.borderRadius, b.borderRadius, t),
       padding: EdgeInsets.lerp(a.padding, b.padding, t),
+      margin: EdgeInsets.lerp(a.margin, b.margin, t),
       boxHeightStyle: t < 0.5 ? a.boxHeightStyle : b.boxHeightStyle,
     );
   }
@@ -279,6 +295,7 @@ class InlineCodeStyle {
         other.borderWidth == borderWidth &&
         other.borderRadius == borderRadius &&
         other.padding == padding &&
+        other.margin == margin &&
         other.boxHeightStyle == boxHeightStyle;
   }
 
@@ -295,6 +312,7 @@ class InlineCodeStyle {
     borderWidth,
     borderRadius,
     padding,
+    margin,
     boxHeightStyle,
   );
 }
@@ -475,13 +493,29 @@ mixin InlineCodeDecoration on RenderParagraph {
       for (var i = 0; i < fragments.length; i++) {
         // Only the outer edges of a wrapped run are padded, so the two halves
         // of a chip broken over a line end read as one run rather than as two
-        // separate chips.
+        // separate chips. Clamp outer horizontal padding to the paragraph edge
+        // when a line break lands between the leading/trailing spacer and the
+        // code run, without ever clipping narrower than the glyph box itself.
         final isFirst = i == 0;
         final isLast = i == fragments.length - 1;
+        final padLeft = isFirst ? math.max(0.0, padding.left) : 0.0;
+        final padRight = isLast ? math.max(0.0, padding.right) : 0.0;
+        final left = isFirst
+            ? math.max(
+                math.min(0.0, fragments[i].left),
+                fragments[i].left - padLeft,
+              )
+            : fragments[i].left;
+        final right = isLast
+            ? math.min(
+                math.max(size.width, fragments[i].right),
+                fragments[i].right + padRight,
+              )
+            : fragments[i].right;
         final rect = Rect.fromLTRB(
-          fragments[i].left - (isFirst ? padding.left : 0),
+          left,
           fragments[i].top - padding.top,
-          fragments[i].right + (isLast ? padding.right : 0),
+          right,
           fragments[i].bottom + padding.bottom,
         ).shift(offset);
 

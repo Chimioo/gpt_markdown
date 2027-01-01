@@ -168,8 +168,14 @@ final _cases = <StyleCase>[
   ),
   styleCase(
     name: 'InlineCodeStyle',
-    a: const InlineCodeStyle(borderWidth: 1),
-    b: const InlineCodeStyle(color: Color(0xFF123456)),
+    a: const InlineCodeStyle(
+      borderWidth: 1,
+      margin: EdgeInsets.symmetric(horizontal: 2),
+    ),
+    b: const InlineCodeStyle(
+      color: Color(0xFF123456),
+      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+    ),
     merge: (self, other) => self.merge(other),
     lerp: InlineCodeStyle.lerp,
     resolve: (self, scheme) => self.resolve(scheme),
