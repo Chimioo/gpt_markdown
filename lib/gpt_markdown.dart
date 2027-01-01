@@ -813,6 +813,7 @@ class GptMarkdown extends StatelessWidget {
       );
     }
 
+    final rawTrailingNewlines = _trailingNewlines(source);
     // The reveal forces the incremental path even when the caller did not ask
     // for it: it is the only pipeline that keeps spans around to restyle.
     if ((incremental || _usesSpanReveal) &&
@@ -823,6 +824,7 @@ class GptMarkdown extends StatelessWidget {
           clipBehavior: Clip.hardEdge,
           child: _IncrementalMdView(
             text: tex,
+            trailingNewlines: rawTrailingNewlines,
             config: config,
             effect: animation,
             blockAnimation: blockAnimation,
@@ -917,6 +919,46 @@ String _wellFormed(String text) {
   }
   // tex = _removeExtraLinesInsideBlockLatex(tex);
   return (text: tex, dollarsAreMath: useDollarSignsForLatex);
+}
+
+/// Returns `'\n\n'` when [source] ends with a blank line, `'\n'` when it ends
+/// with a single line break, and `''` otherwise.
+///
+/// `_normalizeMarkdownSource` trims trailing whitespace so finished documents
+/// do not gain empty space at the bottom; preserving just the trailing line
+/// break count lets the streaming hold distinguish a completed line (such as a
+/// finished table row `| a | b |\n`) from one still arriving (`| a | b |`).
+String _trailingNewlines(String source) {
+  var i = source.length - 1;
+  var newlines = 0;
+  while (i >= 0) {
+    final c = source.codeUnitAt(i);
+    if (c == 0x0A /* \n */) {
+      newlines += 1;
+      if (newlines >= 2) {
+        return '\n\n';
+      }
+      i -= 1;
+      if (i >= 0 && source.codeUnitAt(i) == 0x0D /* \r */) {
+        i -= 1;
+      }
+      continue;
+    }
+    if (c == 0x0D /* \r */) {
+      newlines += 1;
+      if (newlines >= 2) {
+        return '\n\n';
+      }
+      i -= 1;
+      continue;
+    }
+    if (c == 0x20 /* space */ || c == 0x09 /* tab */) {
+      i -= 1;
+      continue;
+    }
+    break;
+  }
+  return newlines == 1 ? '\n' : '';
 }
 
 /// Whether [body] has a line that opens a code fence.

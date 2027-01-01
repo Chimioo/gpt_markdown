@@ -173,16 +173,21 @@ int inlineSafeLength(
   if (lastLine.trimLeft().startsWith('|')) {
     var holdIndex = lastNewline + 1;
     if (lastNewline > 0 && _partialTableSeparator.hasMatch(lastLine.trim())) {
-      final prevNewline = source.lastIndexOf('\n', lastNewline - 1);
-      final prevLine = source.substring(prevNewline + 1, lastNewline);
-      // Only above a header. Under a finished delimiter row, a `| ` is the
-      // first body row starting, and holding the delimiter row back with it
-      // turned the header into a paragraph for a chunk — then into a table.
-      final prevIsDelimiterRow =
-          prevLine.contains('-') &&
-          _partialTableSeparator.hasMatch(prevLine.trim());
-      if (prevLine.trimLeft().startsWith('|') && !prevIsDelimiterRow) {
-        holdIndex = prevNewline + 1;
+      final prevStart = source.lastIndexOf('\n', lastNewline - 1) + 1;
+      final prevLine = source.substring(prevStart, lastNewline);
+      // Only above a table's first `|` line (its header). Under a finished
+      // delimiter row or an existing body row, a partial `|` or `| -` is the
+      // next body row starting — holding the line above would hide a completed
+      // row or turn the header back into a paragraph.
+      final beforeStart = prevStart > 1
+          ? source.lastIndexOf('\n', prevStart - 2) + 1
+          : (prevStart == 1 ? 0 : -1);
+      final before = beforeStart >= 0
+          ? source.substring(beforeStart, prevStart - 1)
+          : '';
+      if (prevLine.trimLeft().startsWith('|') &&
+          !before.trimLeft().startsWith('|')) {
+        holdIndex = prevStart;
       }
     }
     holdAt(holdIndex, markupDelimiterHold);

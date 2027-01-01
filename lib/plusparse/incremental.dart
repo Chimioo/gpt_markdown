@@ -56,6 +56,7 @@ class _IncrementalMdView extends StatefulWidget {
   const _IncrementalMdView({
     required this.text,
     required this.config,
+    this.trailingNewlines = '',
     this.effect = GptMarkdownAnimation.none,
     this.blockAnimation = GptMarkdownBlockAnimation.none,
     this.isStreaming = false,
@@ -70,6 +71,7 @@ class _IncrementalMdView extends StatefulWidget {
   });
 
   final String text;
+  final String trailingNewlines;
   final GptMarkdownConfig config;
 
   /// How each character arrives.
@@ -224,11 +226,15 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
   @override
   void didUpdateWidget(covariant _IncrementalMdView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text != oldWidget.text &&
-        widget.text.startsWith(oldWidget.text)) {
+    if ((widget.text != oldWidget.text &&
+            widget.text.startsWith(oldWidget.text)) ||
+        (widget.text == oldWidget.text &&
+            widget.trailingNewlines.length >
+                oldWidget.trailingNewlines.length)) {
       _noteArrival();
     }
     if (widget.text != oldWidget.text ||
+        widget.trailingNewlines != oldWidget.trailingNewlines ||
         widget.definitions != oldWidget.definitions ||
         widget.isStreaming != oldWidget.isStreaming ||
         widget.revealing != oldWidget.revealing ||
@@ -663,19 +669,10 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
       }
       return segments;
     }
-    if (widget.blockAnimation != GptMarkdownBlockAnimation.none &&
-        !_holdExpired) {
-      // A table still gaining rows waits until it is whole. Its entrance
-      // plays once, when it first appears — shown as soon as its header
-      // formed, the entrance animated a header alone and every row after it
-      // landed instantly, so the animation was barely seen. A table that
-      // stops growing is released by the quiet-stream timer.
-      final table = _openTableStart(last);
-      if (table != null) {
-        _armHoldRelease();
-        return withTail(last.substring(0, table));
-      }
-    }
+    // Pipe tables stream row by row: `inlineSafeLength` holds the header until
+    // its delimiter row lands and holds each in-progress row until its newline,
+    // while `GptMarkdownBlockEntrance`'s `AnimatedSize` eases every new row's
+    // height just like a growing code fence.
     // Fences that have already closed are opaque to the inline scanner too:
     // only the prose after the last one is scanned, or a closed fence's
     // backticks would be read as inline code and the prose after it would
@@ -704,17 +701,23 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
       return segments.sublist(0, segments.length - 1);
     }
     // Everything before an open formula follows the usual hold.
+    // `_normalizeMarkdownSource` trims trailing newlines from `source`, so
+    // feed `widget.trailingNewlines` back into `inlineSafeLength` so it can
+    // tell a finished line (`| 1 | 2 |\n`) from an in-progress one (`| 1 | 2 |`).
+    final tailStart = source.lastIndexOf(last);
+    final scanSlice = last.substring(scanFrom, mathStart);
+    final trailingAfterLast = math == null ? widget.trailingNewlines : '';
+    final safeSlice = inlineSafeLength(
+      trailingAfterLast.isEmpty ? scanSlice : '$scanSlice$trailingAfterLast',
+      holdMathDollars: widget.holdMathDollars,
+      html: widget.config.markdownHtml,
+    );
     var safe =
         scanFrom +
-        inlineSafeLength(
-          last.substring(scanFrom, mathStart),
-          holdMathDollars: widget.holdMathDollars,
-          html: widget.config.markdownHtml,
-        );
+        (safeSlice < scanSlice.length ? safeSlice : scanSlice.length);
     // The hold never moves backwards. Offsets are kept against the whole
     // source so the mark survives the tail segment closing and a new one
     // opening.
-    final tailStart = source.lastIndexOf(last);
     if (tailStart >= 0) {
       final floor = _holdHighWater - tailStart;
       if (floor > safe) {
@@ -785,35 +788,8 @@ class _IncrementalMdViewState extends State<_IncrementalMdView>
     return lineStart;
   }
 
-  /// Where a pipe table that runs to the end of [segment] begins, or null.
-  ///
-  /// The table has its delimiter row and every line after its header is a
-  /// table row, so more rows may still be coming. Text after the table means
-  /// it is finished.
-  static int? _openTableStart(String segment) {
-    final lines = segment.split('\n');
-    var offset = 0;
-    for (var i = 0; i < lines.length - 1; i++) {
-      final line = lines[i];
-      if (line.trimLeft().startsWith('|') &&
-          _tableDelimiter.hasMatch(lines[i + 1])) {
-        final rest = lines.skip(i + 2);
-        final open = rest.every(
-          (l) => l.isEmpty || l.trimLeft().startsWith('|'),
-        );
-        return open ? offset : null;
-      }
-      offset += line.length + 1;
-    }
-    return null;
-  }
-
   /// A line that is nothing but the start of a fence: backticks or tildes.
   static final RegExp _fenceRun = RegExp(r'^\s*(`+|~+)$');
-
-  static final RegExp _tableDelimiter = RegExp(
-    r'^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$',
-  );
 
   /// Whether [segment] contains a fence that has not closed yet.
   ///

@@ -85,6 +85,15 @@ void main() {
       expect(inlineSafeLength(source), '| a | b |\n|---|---|\n'.length);
     });
 
+    test(
+      'a subsequent body row starting with | or | - holds only itself, not the previous body row',
+      () {
+        const prefix = '| a | b |\n|---|---|\n| 1 | 2 |\n';
+        expect(inlineSafeLength('$prefix| '), prefix.length);
+        expect(inlineSafeLength('$prefix| -'), prefix.length);
+      },
+    );
+
     test('a delimiter row still arriving holds its header', () {
       expect(inlineSafeLength('| a | b |\n|--'), 0);
     });
